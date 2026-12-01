@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Speaker‑Aware Meeting Transcriber (Free)</title>
+  <style>
+    body {font-family:sans-serif; margin:2rem;}
+    button {margin:0.5rem;}
+    #log, #report {white-space:pre-wrap; background:#f4f4f4; padding:1rem; margin-top:1rem;}
+  </style>
+</head>
+<body>
+  <h1>Record a Meeting → Get Speaker‑Tagged Transcript</h1>
+  <button id="startBtn">Start Recording</button>
+  <button id="stopBtn" disabled>Stop & Transcribe</button>
+  <div id="log"></div>
+  <div id="report"></div>
+
+<script>
+const startBtn = document.getElementById('startBtn');
+const stopBtn  = document.getElementById('stopBtn');
+const logEl    = document.getElementById('log');
+const reportEl = document.getElementById('report');
+
+const WORKER_URL = "https://voice-to-text-worker.oaumailtype.workers.dev";   // <‑‑ replace this
+
+let mediaRecorder;
+let chunks = [];
+
+startBtn.onclick = async () => {
+  const stream = await navigator.mediaDevices.getUserMedia({audio:true});
+  mediaRecorder = new MediaRecorder(stream, {mimeType:'audio/webm'});
+  chunks = [];
+  mediaRecorder.ondataavailable = e => chunks.push(e.data);
+  mediaRecorder.start();
+  startBtn.disabled = true;
+  stopBtn.disabled = false;
+  logEl.textContent = "Recording… Speak now.";
+};
+
+stopBtn.onclick = async () => {
+  mediaRecorder.stop();
+  stopBtn.disabled = true;
+  logEl.textContent = "Processing…";
+
+  const blob = new Blob(chunks, {type:'audio/webm'});
+  const arrayBuffer = await blob.arrayBuffer();
+  const base64audio = btoa(String.fromCharCode(...new Uint8Array(arrayBuffer)));
+
+  const resp = await fetch(WORKER_URL, {
+    method: "POST",
+    headers: {"Content-Type":"application/json"},
+    body: JSON.stringify({audioBase64: base64audio, mime: "audio/webm"})
+  });
+  const { transcript, segments } = await resp.json();
+
+  // simple colour map for up‑to‑5 speakers
+  const colors = ["#1f77b4","#ff7f0e","#2ca02c","#d62728","#9467bd"];
+  const colourized = segments.map(s => {
+    const idx = parseInt(s.speaker.replace(/\D/g,''),10) - 1;
+    const col = colors[idx % colors.length];
+    return `<p><span style="color:${col}">[${s.speaker}]</span> ${s.text}</p>`;
+  }).join('');
+
+  logEl.innerHTML = colourized;
+  reportEl.innerHTML = "<h2>Done – transcript displayed above.</h2>";
+  startBtn.disabled = false;
+};
+</script>
+</body>
+</html>
