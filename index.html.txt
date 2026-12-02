@@ -22,7 +22,7 @@ const stopBtn  = document.getElementById('stopBtn');
 const logEl    = document.getElementById('log');
 const reportEl = document.getElementById('report');
 
-const WORKER_URL = "https://voice-to-text-worker.oaumailtype.workers.dev";   // <‑‑ replace this
+const WORKER_URL = "https://YOUR_WORKER_URL";   // <‑‑ replace this
 
 let mediaRecorder;
 let chunks = [];
