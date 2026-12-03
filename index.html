@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>Speaker-Aware Meeting Transcriber</title>
+  <style>
+    body { font-family: sans-serif; margin: 2rem; max-width: 720px; }
+    button { padding: 0.6rem 1.2rem; margin-right: 0.5rem; font-size: 1rem; cursor: pointer; }
+    #log, #report {
+      white-space: pre-wrap;
+      background: #f4f4f4;
+      padding: 1rem;
+      margin-top: 1rem;
+      border-radius: 6px;
+    }
+  </style>
+</head>
+<body>
+  <h1>Record a Meeting → Get Speaker-Tagged Transcript</h1>
+  <button id="startBtn">Start Recording</button>
+  <button id="stopBtn" disabled>Stop &amp; Transcribe</button>
+  <div id="log">Ready. Click "Start Recording" to begin.</div>
+  <div id="report"></div>
+
+  <script>
+    const startBtn = document.getElementById('startBtn');
+    const stopBtn  = document.getElementById('stopBtn');
+    const logEl    = document.getElementById('log');
+    const reportEl = document.getElementById('report');
+
+    const WORKER_URL = "https://voice-to-text-worker.oaumailtype.workers.dev"; // <-- Replace with your Cloudflare Worker URL
+
+    let mediaRecorder;
+    let chunks = [];
+
+    function blobToBase64(blob) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onloadend = () => resolve(reader.result.split(',')[1]);
+        reader.onerror = reject;
+        reader.readAsDataURL(blob);
+      });
+    }
+
+    startBtn.onclick = async () => {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaRecorder = new MediaRecorder(stream);
+        chunks = [];
+        mediaRecorder.ondataavailable = (e) => {
+          if (e.data.size > 0) chunks.push(e.data);
+        };
+        mediaRecorder.start();
+        startBtn.disabled = true;
+        stopBtn.disabled = false;
+        logEl.textContent = "Recording… Speak now.";
+      } catch (err) {
+        logEl.textContent = "Microphone error: " + err.message;
+      }
+    };
+
+    stopBtn.onclick = () => {
+      stopBtn.disabled = true;
+      logEl.textContent = "Processing…";
+
+      mediaRecorder.onstop = async () => {
+        try {
+          const mime = mediaRecorder.mimeType || "audio/webm";
+          const blob = new Blob(chunks, { type: mime });
+          const base64audio = await blobToBase64(blob);
+
+          const resp = await fetch(WORKER_URL, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ audioBase64: base64audio, mime })
+          });
+
+          const rawText = await resp.text();
+          if (!resp.ok) {
+            logEl.textContent = `Worker error (${resp.status}): ${rawText}`;
+            startBtn.disabled = false;
+            return;
+          }
+
+          const data = JSON.parse(rawText);
+          if (Array.isArray(data.segments) && data.segments.length > 0) {
+            const colors = ["#1f77b4", "#ff7f0e", "#2ca02c", "#d62728", "#9467bd"];
+            logEl.innerHTML = data.segments.map((s, i) => {
+              const num = parseInt(String(s.speaker).replace(/\D/g, ''), 10);
+              const idx = Number.isNaN(num) ? i : Math.max(0, num - 1);
+              const col = colors[idx % colors.length];
+              return `<p><strong style="color:${col}">[${s.speaker}]</strong> ${s.text}</p>`;
+            }).join('');
+          } else {
+            logEl.textContent = data.transcript || rawText;
+          }
+          reportEl.innerHTML = data.summary ? `<h2>Meeting Report</h2><div>${data.summary}</div>` : "";
+        } catch (err) {
+          logEl.textContent = "Request failed: " + err.message;
+        } finally {
+          startBtn.disabled = false;
+        }
+      };
+
+      mediaRecorder.stop();
+      mediaRecorder.stream.getTracks().forEach(t => t.stop());
+    };
+  </script>
+</body>
+</html>
