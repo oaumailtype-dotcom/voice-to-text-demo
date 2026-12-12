@@ -62,14 +62,33 @@
       padding: 1.25rem;
       box-shadow: 0 1px 3px rgba(0, 0, 0, 0.04);
     }
+    .card-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 0.5rem;
+      margin-bottom: 0.75rem;
+    }
     .card h2 {
-      margin: 0 0 0.75rem 0;
+      margin: 0;
       font-size: 1rem;
       font-weight: 600;
       color: #334155;
     }
+    .card-actions { display: flex; gap: 0.4rem; }
+    .btn-secondary {
+      padding: 0.3rem 0.65rem;
+      font-size: 0.8rem;
+      background: #f1f5f9;
+      color: #334155;
+      border: 1px solid #cbd5e1;
+      border-radius: 6px;
+    }
+    .btn-secondary:hover:not(:disabled) { background: #e2e8f0; }
+    .btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+
     .live-box { margin-bottom: 1.5rem; min-height: 76px; }
-    #liveText { color: #475569; line-height: 1.5; white-space: pre-wrap; }
+    #liveText { color: #475569; line-height: 1.5; white-space: pre-wrap; margin-top: 0.65rem; }
 
     .grid {
       display: grid;
@@ -88,7 +107,10 @@
       font-weight: 600;
       margin-right: 0.45rem;
       color: #fff;
+      cursor: pointer;
     }
+    .speaker-pill:hover { opacity: 0.85; }
+    .hint { font-size: 0.78rem; color: #64748b; }
     .report-section { margin-bottom: 1rem; }
     .report-section h3 {
       margin: 0 0 0.35rem 0;
@@ -123,11 +145,21 @@
 
     <div class="grid">
       <div class="card">
-        <h2>Speaker-Tagged Transcript</h2>
+        <div class="card-header">
+          <h2>Speaker-Tagged Transcript</h2>
+          <span class="hint">Click a speaker label to rename</span>
+        </div>
         <div id="transcriptBox" class="muted">Transcript will appear here after recording stops.</div>
       </div>
+
       <div class="card">
-        <h2>Meeting Report</h2>
+        <div class="card-header">
+          <h2>Meeting Report</h2>
+          <div class="card-actions">
+            <button id="copyBtn" class="btn-secondary" disabled>Copy</button>
+            <button id="downloadBtn" class="btn-secondary" disabled>Download .md</button>
+          </div>
+        </div>
         <div id="reportBox" class="muted">Summary, decisions, and action items will appear here.</div>
       </div>
     </div>
@@ -140,6 +172,8 @@
     const liveText = document.getElementById('liveText');
     const transcriptBox = document.getElementById('transcriptBox');
     const reportBox = document.getElementById('reportBox');
+    const copyBtn = document.getElementById('copyBtn');
+    const downloadBtn = document.getElementById('downloadBtn');
 
     const WORKER_URL = "https://voice-to-text-worker.oaumailtype.workers.dev"; // <-- Replace with your Cloudflare Worker URL
 
@@ -147,6 +181,32 @@
     let chunks = [];
     let recognition = null;
     let finalLiveTranscript = "";
+    let currentSegments = [];
+    let currentReport = null;
+    let speakerNames = {};
+
+    function escapeHtml(str) {
+      return String(str)
+        .replace(/&/g, "&amp;")
+        .replace(/</g, "&lt;")
+        .replace(/>/g, "&gt;")
+        .replace(/"/g, "&quot;");
+    }
+
+    function displayName(rawSpeaker) {
+      return speakerNames[rawSpeaker] || rawSpeaker;
+    }
+
+    function replaceSpeakerNames(text) {
+      let out = String(text || "");
+      for (const [orig, custom] of Object.entries(speakerNames)) {
+        if (custom && custom !== orig) {
+          const escaped = orig.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+          out = out.replace(new RegExp(`\\b${escaped}\\b`, "g"), custom);
+        }
+      }
+      return out;
+    }
 
     function blobToBase64(blob) {
       return new Promise((resolve, reject) => {
@@ -198,14 +258,123 @@
       if (!Array.isArray(items) || items.length === 0) {
         return `<p class="muted">None</p>`;
       }
-      return `<ul>${items.map(item => `<li>${item}</li>`).join('')}</ul>`;
+      return `<ul>${items.map(item => `<li>${escapeHtml(replaceSpeakerNames(item))}</li>`).join('')}</ul>`;
     }
+
+    function renderResults() {
+      const colors = ["#2563eb", "#ea580c", "#16a34a", "#9333ea", "#dc2626"];
+
+      if (currentSegments.length > 0) {
+        transcriptBox.classList.remove("muted");
+        transcriptBox.innerHTML = currentSegments.map((s, i) => {
+          const num = parseInt(String(s.speaker).replace(/\D/g, ''), 10);
+          const idx = Number.isNaN(num) ? i : Math.max(0, num - 1);
+          const col = colors[idx % colors.length];
+          const label = escapeHtml(displayName(s.speaker));
+          return `<div class="segment"><span class="speaker-pill" data-speaker="${escapeHtml(s.speaker)}" title="Click to rename" style="background:${col}">${label}</span>${escapeHtml(s.text)}</div>`;
+        }).join('');
+      } else {
+        transcriptBox.classList.add("muted");
+        transcriptBox.textContent = "No speech detected.";
+      }
+
+      if (currentReport) {
+        reportBox.classList.remove("muted");
+        reportBox.innerHTML = `
+          <div class="report-section">
+            <h3>Overview</h3>
+            <p>${escapeHtml(replaceSpeakerNames(currentReport.overview || "No overview available."))}</p>
+          </div>
+          <div class="report-section">
+            <h3>Key Decisions</h3>
+            ${renderList(currentReport.decisions)}
+          </div>
+          <div class="report-section">
+            <h3>Action Items</h3>
+            ${renderList(currentReport.actionItems)}
+          </div>
+          <div class="report-section">
+            <h3>Open Questions</h3>
+            ${renderList(currentReport.openQuestions)}
+          </div>
+        `;
+        copyBtn.disabled = false;
+        downloadBtn.disabled = false;
+      }
+    }
+
+    transcriptBox.addEventListener('click', (e) => {
+      const pill = e.target.closest('.speaker-pill');
+      if (!pill) return;
+      const rawSpeaker = pill.getAttribute('data-speaker');
+      const current = displayName(rawSpeaker);
+      const nextName = prompt(`Rename "${current}" to:`, current);
+      if (nextName && nextName.trim()) {
+        speakerNames[rawSpeaker] = nextName.trim();
+        renderResults();
+      }
+    });
+
+    function buildMarkdownExport() {
+      const r = currentReport || {};
+      const formatBullets = (arr) =>
+        Array.isArray(arr) && arr.length
+          ? arr.map(x => `- ${replaceSpeakerNames(x)}`).join('\n')
+          : '- None';
+
+      const transcriptLines = currentSegments
+        .map(s => `**${displayName(s.speaker)}:** ${s.text}`)
+        .join('\n\n');
+
+      return [
+        `# Meeting Report`,
+        ``,
+        `## Overview`,
+        replaceSpeakerNames(r.overview || "No overview available."),
+        ``,
+        `## Key Decisions`,
+        formatBullets(r.decisions),
+        ``,
+        `## Action Items`,
+        formatBullets(r.actionItems),
+        ``,
+        `## Open Questions`,
+        formatBullets(r.openQuestions),
+        ``,
+        `---`,
+        ``,
+        `## Speaker-Tagged Transcript`,
+        transcriptLines || "No transcript."
+      ].join('\n');
+    }
+
+    copyBtn.onclick = async () => {
+      await navigator.clipboard.writeText(buildMarkdownExport());
+      copyBtn.textContent = "Copied!";
+      setTimeout(() => { copyBtn.textContent = "Copy"; }, 1500);
+    };
+
+    downloadBtn.onclick = () => {
+      const blob = new Blob([buildMarkdownExport()], { type: "text/markdown" });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `meeting-report-${new Date().toISOString().slice(0, 10)}.md`;
+      a.click();
+      URL.revokeObjectURL(url);
+    };
 
     startBtn.onclick = async () => {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         mediaRecorder = new MediaRecorder(stream);
         chunks = [];
+        currentSegments = [];
+        currentReport = null;
+        speakerNames = {};
+        copyBtn.disabled = true;
+        downloadBtn.disabled = true;
+
         mediaRecorder.ondataavailable = (e) => {
           if (e.data.size > 0) chunks.push(e.data);
         };
@@ -216,6 +385,10 @@
         liveBadge.classList.add("active");
         liveText.classList.remove("muted");
         liveText.textContent = "Listening…";
+        transcriptBox.classList.add("muted");
+        transcriptBox.textContent = "Recording in progress…";
+        reportBox.classList.add("muted");
+        reportBox.textContent = "Summary, decisions, and action items will appear here.";
         startLiveCaptions();
       } catch (err) {
         liveText.textContent = "Microphone error: " + err.message;
@@ -251,38 +424,9 @@
           }
 
           const data = JSON.parse(rawText);
-          const colors = ["#2563eb", "#ea580c", "#16a34a", "#9333ea", "#dc2626"];
-
-          if (Array.isArray(data.segments) && data.segments.length > 0) {
-            transcriptBox.innerHTML = data.segments.map((s, i) => {
-              const num = parseInt(String(s.speaker).replace(/\D/g, ''), 10);
-              const idx = Number.isNaN(num) ? i : Math.max(0, num - 1);
-              const col = colors[idx % colors.length];
-              return `<div class="segment"><span class="speaker-pill" style="background:${col}">${s.speaker}</span>${s.text}</div>`;
-            }).join('');
-          } else {
-            transcriptBox.textContent = data.transcript || "No speech detected.";
-          }
-
-          const r = data.report || {};
-          reportBox.innerHTML = `
-            <div class="report-section">
-              <h3>Overview</h3>
-              <p>${r.overview || "No overview available."}</p>
-            </div>
-            <div class="report-section">
-              <h3>Key Decisions</h3>
-              ${renderList(r.decisions)}
-            </div>
-            <div class="report-section">
-              <h3>Action Items</h3>
-              ${renderList(r.actionItems)}
-            </div>
-            <div class="report-section">
-              <h3>Open Questions</h3>
-              ${renderList(r.openQuestions)}
-            </div>
-          `;
+          currentSegments = Array.isArray(data.segments) ? data.segments : [];
+          currentReport = data.report || null;
+          renderResults();
         } catch (err) {
           transcriptBox.textContent = "Request failed: " + err.message;
           reportBox.textContent = "";
