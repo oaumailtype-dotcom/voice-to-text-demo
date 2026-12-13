@@ -23,7 +23,15 @@
       margin-bottom: 1.5rem;
     }
     h1 { margin: 0; font-size: 1.5rem; font-weight: 700; }
-    .controls { display: flex; align-items: center; gap: 0.75rem; }
+    .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+    select {
+      padding: 0.55rem 0.75rem;
+      border: 1px solid #cbd5e1;
+      border-radius: 8px;
+      background: #fff;
+      font-size: 0.9rem;
+      color: #1e293b;
+    }
     .badge {
       display: none;
       align-items: center;
@@ -36,12 +44,7 @@
       font-weight: 600;
     }
     .badge.active { display: inline-flex; }
-    .dot {
-      width: 8px;
-      height: 8px;
-      background: #dc2626;
-      border-radius: 50%;
-    }
+    .dot { width: 8px; height: 8px; background: #dc2626; border-radius: 50%; }
     button {
       padding: 0.6rem 1.15rem;
       border: none;
@@ -64,18 +67,14 @@
     }
     .card-header {
       display: flex;
+      flex-wrap: wrap;
       align-items: center;
       justify-content: space-between;
       gap: 0.5rem;
       margin-bottom: 0.75rem;
     }
-    .card h2 {
-      margin: 0;
-      font-size: 1rem;
-      font-weight: 600;
-      color: #334155;
-    }
-    .card-actions { display: flex; gap: 0.4rem; }
+    .card h2 { margin: 0; font-size: 1rem; font-weight: 600; color: #334155; }
+    .card-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
     .btn-secondary {
       padding: 0.3rem 0.65rem;
       font-size: 0.8rem;
@@ -112,11 +111,7 @@
     .speaker-pill:hover { opacity: 0.85; }
     .hint { font-size: 0.78rem; color: #64748b; }
     .report-section { margin-bottom: 1rem; }
-    .report-section h3 {
-      margin: 0 0 0.35rem 0;
-      font-size: 0.9rem;
-      color: #0f172a;
-    }
+    .report-section h3 { margin: 0 0 0.35rem 0; font-size: 0.9rem; color: #0f172a; }
     .report-section p, .report-section ul {
       margin: 0;
       color: #334155;
@@ -125,6 +120,14 @@
     }
     .report-section ul { padding-left: 1.2rem; }
     .muted { color: #94a3b8; font-size: 0.92rem; }
+
+    @media print {
+      body { background: #fff; padding: 0; }
+      .controls, .live-box, .card-actions, .hint { display: none !important; }
+      .grid { grid-template-columns: 1fr; gap: 1rem; }
+      .card { border: none; box-shadow: none; padding: 0.5rem 0; }
+      .speaker-pill { color: #000 !important; background: #e2e8f0 !important; border: 1px solid #94a3b8; }
+    }
   </style>
 </head>
 <body>
@@ -132,6 +135,14 @@
     <div class="header">
       <h1>Speaker-Aware Meeting Transcriber</h1>
       <div class="controls">
+        <select id="langSelect" title="Spoken language">
+          <option value="en-NG">English (Nigeria) + Local</option>
+          <option value="yo-NG">Yoruba (yo-NG)</option>
+          <option value="en-US">English (US)</option>
+          <option value="en-GB">English (UK)</option>
+          <option value="fr-FR">French (fr-FR)</option>
+          <option value="es-ES">Spanish (es-ES)</option>
+        </select>
         <span id="liveBadge" class="badge"><span class="dot"></span>Recording Live</span>
         <button id="startBtn">Start Recording</button>
         <button id="stopBtn" disabled>Stop &amp; Transcribe</button>
@@ -157,7 +168,8 @@
           <h2>Meeting Report</h2>
           <div class="card-actions">
             <button id="copyBtn" class="btn-secondary" disabled>Copy</button>
-            <button id="downloadBtn" class="btn-secondary" disabled>Download .md</button>
+            <button id="wordBtn" class="btn-secondary" disabled>Word (.doc)</button>
+            <button id="pdfBtn" class="btn-secondary" disabled>PDF</button>
           </div>
         </div>
         <div id="reportBox" class="muted">Summary, decisions, and action items will appear here.</div>
@@ -168,12 +180,14 @@
   <script>
     const startBtn = document.getElementById('startBtn');
     const stopBtn = document.getElementById('stopBtn');
+    const langSelect = document.getElementById('langSelect');
     const liveBadge = document.getElementById('liveBadge');
     const liveText = document.getElementById('liveText');
     const transcriptBox = document.getElementById('transcriptBox');
     const reportBox = document.getElementById('reportBox');
     const copyBtn = document.getElementById('copyBtn');
-    const downloadBtn = document.getElementById('downloadBtn');
+    const wordBtn = document.getElementById('wordBtn');
+    const pdfBtn = document.getElementById('pdfBtn');
 
     const WORKER_URL = "https://voice-to-text-worker.oaumailtype.workers.dev"; // <-- Replace with your Cloudflare Worker URL
 
@@ -227,7 +241,7 @@
       recognition = new SpeechRecognition();
       recognition.continuous = true;
       recognition.interimResults = true;
-      recognition.lang = "en-US";
+      recognition.lang = langSelect.value;
 
       recognition.onresult = (event) => {
         let interim = "";
@@ -259,6 +273,12 @@
         return `<p class="muted">None</p>`;
       }
       return `<ul>${items.map(item => `<li>${escapeHtml(replaceSpeakerNames(item))}</li>`).join('')}</ul>`;
+    }
+
+    function setExportDisabled(disabled) {
+      copyBtn.disabled = disabled;
+      wordBtn.disabled = disabled;
+      pdfBtn.disabled = disabled;
     }
 
     function renderResults() {
@@ -298,8 +318,7 @@
             ${renderList(currentReport.openQuestions)}
           </div>
         `;
-        copyBtn.disabled = false;
-        downloadBtn.disabled = false;
+        setExportDisabled(false);
       }
     }
 
@@ -348,20 +367,59 @@
       ].join('\n');
     }
 
+    function buildWordHtml() {
+      const r = currentReport || {};
+      const bulletsHtml = (arr) =>
+        Array.isArray(arr) && arr.length
+          ? `<ul>${arr.map(x => `<li>${escapeHtml(replaceSpeakerNames(x))}</li>`).join('')}</ul>`
+          : `<p>None</p>`;
+
+      const transcriptHtml = currentSegments
+        .map(s => `<p><strong>[${escapeHtml(displayName(s.speaker))}]</strong> ${escapeHtml(s.text)}</p>`)
+        .join('');
+
+      return `
+        <html xmlns:o="urn:schemas-microsoft-com:office:office"
+              xmlns:w="urn:schemas-microsoft-com:office:word"
+              xmlns="http://www.w3.org/TR/REC-html40">
+        <head><meta charset="utf-8"><title>Meeting Report</title></head>
+        <body style="font-family: Calibri, Arial, sans-serif; line-height: 1.5;">
+          <h1>Meeting Report</h1>
+          <p><strong>Date:</strong> ${new Date().toLocaleDateString()}</p>
+          <h2>Overview</h2>
+          <p>${escapeHtml(replaceSpeakerNames(r.overview || "No overview available."))}</p>
+          <h2>Key Decisions</h2>
+          ${bulletsHtml(r.decisions)}
+          <h2>Action Items</h2>
+          ${bulletsHtml(r.actionItems)}
+          <h2>Open Questions</h2>
+          ${bulletsHtml(r.openQuestions)}
+          <hr>
+          <h2>Speaker-Tagged Transcript</h2>
+          ${transcriptHtml || "<p>No transcript.</p>"}
+        </body>
+        </html>
+      `;
+    }
+
     copyBtn.onclick = async () => {
       await navigator.clipboard.writeText(buildMarkdownExport());
       copyBtn.textContent = "Copied!";
       setTimeout(() => { copyBtn.textContent = "Copy"; }, 1500);
     };
 
-    downloadBtn.onclick = () => {
-      const blob = new Blob([buildMarkdownExport()], { type: "text/markdown" });
+    wordBtn.onclick = () => {
+      const blob = new Blob(['\ufeff', buildWordHtml()], { type: "application/msword" });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      a.download = `meeting-report-${new Date().toISOString().slice(0, 10)}.md`;
+      a.download = `meeting-report-${new Date().toISOString().slice(0, 10)}.doc`;
       a.click();
       URL.revokeObjectURL(url);
+    };
+
+    pdfBtn.onclick = () => {
+      window.print();
     };
 
     startBtn.onclick = async () => {
@@ -372,8 +430,7 @@
         currentSegments = [];
         currentReport = null;
         speakerNames = {};
-        copyBtn.disabled = true;
-        downloadBtn.disabled = true;
+        setExportDisabled(true);
 
         mediaRecorder.ondataavailable = (e) => {
           if (e.data.size > 0) chunks.push(e.data);
@@ -409,11 +466,12 @@
           const mime = mediaRecorder.mimeType || "audio/webm";
           const blob = new Blob(chunks, { type: mime });
           const base64audio = await blobToBase64(blob);
+          const selectedLang = langSelect.options[langSelect.selectedIndex].text;
 
           const resp = await fetch(WORKER_URL, {
             method: "POST",
             headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ audioBase64: base64audio, mime })
+            body: JSON.stringify({ audioBase64: base64audio, mime, language: selectedLang })
           });
 
           const rawText = await resp.text();
