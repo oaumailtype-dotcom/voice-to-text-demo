@@ -9,7 +9,7 @@
     body {
       font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
       margin: 0;
-      padding: 2rem;
+      padding: 1.25rem;
       background: #f5f7fa;
       color: #1e293b;
     }
@@ -22,7 +22,7 @@
       gap: 1rem;
       margin-bottom: 1.25rem;
     }
-    h1 { margin: 0; font-size: 1.5rem; font-weight: 700; }
+    h1 { margin: 0; font-size: 1.4rem; font-weight: 700; }
     .controls { display: flex; flex-wrap: wrap; align-items: center; gap: 0.65rem; }
     select {
       padding: 0.55rem 0.75rem;
@@ -31,6 +31,7 @@
       background: #fff;
       font-size: 0.9rem;
       color: #1e293b;
+      max-width: 100%;
     }
     .badge {
       display: none;
@@ -70,8 +71,21 @@
       border: 1px solid #e2e8f0;
       border-radius: 10px;
     }
-    .history-left { display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap; }
+    .history-left {
+      display: flex;
+      align-items: center;
+      gap: 0.65rem;
+      flex-wrap: wrap;
+      flex: 1 1 240px;
+      min-width: 0;
+    }
     .history-left label { font-size: 0.85rem; font-weight: 600; color: #475569; }
+    #historySelect {
+      flex: 1 1 200px;
+      min-width: 0;
+      width: 100%;
+      text-overflow: ellipsis;
+    }
 
     .card {
       background: #fff;
@@ -91,8 +105,8 @@
     .card h2 { margin: 0; font-size: 1rem; font-weight: 600; color: #334155; }
     .card-actions { display: flex; flex-wrap: wrap; gap: 0.4rem; }
     .btn-secondary {
-      padding: 0.3rem 0.65rem;
-      font-size: 0.8rem;
+      padding: 0.35rem 0.7rem;
+      font-size: 0.82rem;
       background: #f1f5f9;
       color: #334155;
       border: 1px solid #cbd5e1;
@@ -100,6 +114,15 @@
     }
     .btn-secondary:hover:not(:disabled) { background: #e2e8f0; }
     .btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
+    .btn-retry {
+      margin-top: 0.75rem;
+      padding: 0.5rem 1rem;
+      font-size: 0.88rem;
+      background: #2563eb;
+      color: #fff;
+      border-radius: 8px;
+      display: inline-block;
+    }
 
     .live-box { margin-bottom: 1.5rem; min-height: 76px; }
     #liveText { color: #475569; line-height: 1.5; white-space: pre-wrap; margin-top: 0.65rem; }
@@ -135,6 +158,15 @@
     }
     .report-section ul { padding-left: 1.2rem; }
     .muted { color: #94a3b8; font-size: 0.92rem; }
+    .notice {
+      background: #fffbeb;
+      border: 1px solid #fde68a;
+      color: #92400e;
+      padding: 0.85rem 1rem;
+      border-radius: 8px;
+      font-size: 0.92rem;
+      line-height: 1.45;
+    }
 
     @media print {
       body { background: #fff; padding: 0; }
@@ -216,7 +248,7 @@
     const historySelect = document.getElementById('historySelect');
     const clearHistoryBtn = document.getElementById('clearHistoryBtn');
 
-    const WORKER_URL = "https://voice-to-text-worker.oaumailtype.workers.dev"; // <-- Replace with your Cloudflare Worker URL
+    const WORKER_URL = "https://voice-to-text-worker.oaumailtype.workers.dev";
     const HISTORY_KEY = "meeting_history_v1";
 
     let mediaRecorder;
@@ -229,6 +261,9 @@
     let currentMeetingId = null;
     let isRecording = false;
     let wakeLock = null;
+    let lastAudioBlob = null;
+    let lastAudioMime = "audio/webm";
+    let lastSelectedLang = "Multilingual";
 
     window.addEventListener("beforeunload", (e) => {
       if (isRecording) {
@@ -395,6 +430,22 @@
       pdfBtn.disabled = disabled;
     }
 
+    function showFriendlyNotice(message, canRetry) {
+      transcriptBox.classList.remove("muted");
+      transcriptBox.innerHTML = `
+        <div class="notice">
+          <div>${escapeHtml(message)}</div>
+          ${canRetry ? `<button type="button" id="retryBtn" class="btn-retry">Retry Transcription</button>` : ""}
+        </div>
+      `;
+      reportBox.classList.add("muted");
+      reportBox.textContent = "Summary will appear once transcription completes.";
+      const retryBtn = document.getElementById('retryBtn');
+      if (retryBtn) {
+        retryBtn.onclick = () => processAudio(lastAudioBlob, lastAudioMime, lastSelectedLang);
+      }
+    }
+
     function renderResults() {
       const colors = ["#2563eb", "#ea580c", "#16a34a", "#9333ea", "#dc2626"];
 
@@ -409,7 +460,7 @@
         }).join('');
       } else {
         transcriptBox.classList.add("muted");
-        transcriptBox.textContent = "No speech detected.";
+        transcriptBox.textContent = "No speech detected in this recording.";
       }
 
       if (currentReport) {
@@ -537,6 +588,50 @@
       window.print();
     };
 
+    async function processAudio(blob, mime, selectedLang) {
+      if (!blob) return;
+      startBtn.disabled = true;
+      transcriptBox.classList.remove("muted");
+      transcriptBox.textContent = "Uploading & transcribing audio…";
+      reportBox.classList.remove("muted");
+      reportBox.textContent = "Generating meeting report…";
+
+      try {
+        const resp = await fetch(WORKER_URL, {
+          method: "POST",
+          headers: {
+            "Content-Type": mime,
+            "X-Language": selectedLang
+          },
+          body: blob
+        });
+
+        const rawText = await resp.text();
+        let data = {};
+        try { data = JSON.parse(rawText); } catch (_) {}
+
+        if (!resp.ok) {
+          showFriendlyNotice(
+            data.error || "We couldn't finish processing right now. Please check your internet connection and tap Retry.",
+            true
+          );
+          return;
+        }
+
+        currentSegments = Array.isArray(data.segments) ? data.segments : [];
+        currentReport = data.report || null;
+        renderResults();
+        saveCurrentMeeting();
+      } catch (_) {
+        showFriendlyNotice(
+          "Your connection was interrupted before transcription finished. Your audio is still ready—please check your network and tap Retry.",
+          true
+        );
+      } finally {
+        startBtn.disabled = false;
+      }
+    }
+
     startBtn.onclick = async () => {
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
@@ -546,6 +641,7 @@
         currentReport = null;
         speakerNames = {};
         currentMeetingId = null;
+        lastAudioBlob = null;
         setExportDisabled(true);
 
         mediaRecorder.ondataavailable = (e) => {
@@ -565,8 +661,8 @@
         reportBox.classList.add("muted");
         reportBox.textContent = "Summary, decisions, and action items will appear here.";
         startLiveCaptions();
-      } catch (err) {
-        liveText.textContent = "Microphone error: " + err.message;
+      } catch (_) {
+        liveText.textContent = "Microphone access is needed to record. Please allow microphone permission in your browser settings and try again.";
       }
     };
 
@@ -576,44 +672,12 @@
       stopBtn.disabled = true;
       liveBadge.classList.remove("active");
       stopLiveCaptions();
-      transcriptBox.classList.remove("muted");
-      transcriptBox.textContent = "Uploading & transcribing audio…";
-      reportBox.classList.remove("muted");
-      reportBox.textContent = "Generating meeting report…";
 
-      mediaRecorder.onstop = async () => {
-        try {
-          const mime = mediaRecorder.mimeType || "audio/webm";
-          const blob = new Blob(chunks, { type: mime });
-          const selectedLang = langSelect.options[langSelect.selectedIndex].text;
-
-          const resp = await fetch(WORKER_URL, {
-            method: "POST",
-            headers: {
-              "Content-Type": mime,
-              "X-Language": selectedLang
-            },
-            body: blob
-          });
-
-          const rawText = await resp.text();
-          if (!resp.ok) {
-            transcriptBox.textContent = `Error (${resp.status}): ${rawText}`;
-            reportBox.textContent = "";
-            return;
-          }
-
-          const data = JSON.parse(rawText);
-          currentSegments = Array.isArray(data.segments) ? data.segments : [];
-          currentReport = data.report || null;
-          renderResults();
-          saveCurrentMeeting();
-        } catch (err) {
-          transcriptBox.textContent = "Request failed: " + err.message;
-          reportBox.textContent = "";
-        } finally {
-          startBtn.disabled = false;
-        }
+      mediaRecorder.onstop = () => {
+        lastAudioMime = mediaRecorder.mimeType || "audio/webm";
+        lastAudioBlob = new Blob(chunks, { type: lastAudioMime });
+        lastSelectedLang = langSelect.options[langSelect.selectedIndex].text;
+        processAudio(lastAudioBlob, lastAudioMime, lastSelectedLang);
       };
 
       mediaRecorder.stop();
